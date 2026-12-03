@@ -57,6 +57,38 @@
     return { md: o.month + '/' + o.day, hm: (o.hour === '24' ? '00' : o.hour) + ':' + o.minute };
   }
   function today() { return jstParts(new Date()).md; }
+  /* 来場の記録を「12/3 17:14、12/4 9:05」の形にそろえる（2026-12-03 追加）。
+     スプレッドシートは「12/3 17:14」を日付の値に変えてしまい、Apps Script からは
+     「Thu Dec 03 2026 17:14:00 GMT+0900 (日本標準時)」の形で届くため、それも読む。同じ日は最初の時刻だけ残す。 */
+  var MON = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
+  function visitList(raw) {
+    var s = String(raw == null ? '' : raw);
+    s = s.replace(/[A-Z][a-z]{2} ([A-Z][a-z]{2}) (\d{1,2}) (\d{4}) (\d{1,2}):(\d{2})(?::\d{2})? GMT([+-])(\d{2})(\d{2})(?: \([^)]*\))?/g,
+      function (m, mon, d, y, hh, mm, sg, oh, om) {
+        if (!MON[mon]) return m;
+        var t = Date.UTC(+y, MON[mon] - 1, +d, +hh, +mm) - (sg === '+' ? 1 : -1) * ((+oh) * 60 + (+om)) * 60000;
+        var p = jstParts(new Date(t)); return p.md + ' ' + p.hm;
+      });
+    s = s.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})/g, function (m) {
+      var d = new Date(m); if (isNaN(d.getTime())) return m;
+      var p = jstParts(d); return p.md + ' ' + p.hm;
+    });
+    var byDay = {};
+    s.split(/[、,]\s*/).forEach(function (x) {
+      var m = String(x).trim().match(/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})/);
+      if (!m) return;
+      var md = (+m[1]) + '/' + (+m[2]), hm = ('0' + (+m[3])).slice(-2) + ':' + m[4];
+      var key = (+m[1]) * 100 + (+m[2]), tm = (+m[3]) * 100 + (+m[4]);
+      if (!byDay[md] || tm < byDay[md].tm) byDay[md] = { md: md, hm: hm, key: key, tm: tm };
+    });
+    return Object.keys(byDay).map(function (k) { return byDay[k]; }).sort(function (a, b) { return a.key - b.key || a.tm - b.tm; });
+  }
+  function normVisits(raw) { return visitList(raw).map(function (v) { return v.md + ' ' + v.hm; }).join('、'); }
+  function fixRec(r) { if (r) r.visits = normVisits(r.visits); return r; }
+  var WD = ['日', '月', '火', '水', '木', '金', '土'];
+  function mdw(md) { var a = md.split('/'); return md + '（' + WD[new Date(2026, (+a[0]) - 1, +a[1]).getDay()] + '）'; }
+  function visitsText(r) { return visitList(r.visits).map(function (v) { return mdw(v.md) + ' ' + v.hm; }).join('、'); }
+  function lastVisit(r) { var l = visitList(r.visits); return l.length ? l[l.length - 1] : null; }
   function visitToday(r) {
     var d = today() + ' ';
     var hit = String(r.visits || '').split(/[、,]\s*/).filter(function (s) { return s.indexOf(d) === 0; })[0];
@@ -137,13 +169,14 @@
   }
   function setRoster(list, at) {
     roster = list; rosterAt = at; byId = {};
-    roster.forEach(function (r) { byId[r.id] = r; });
+    roster.forEach(function (r) { fixRec(r); byId[r.id] = r; });
     var t = jstParts(new Date(at));
     setSync('名簿 ' + roster.length + '件・' + t.md + ' ' + t.hm + ' 更新');
     renderList(); renderStats();
   }
   function upsert(rec) {
     if (!rec || !rec.id) return;
+    fixRec(rec);
     if (byId[rec.id]) Object.assign(byId[rec.id], rec);
     else { roster.push(rec); byId[rec.id] = rec; }
     renderList(); renderStats();
@@ -217,15 +250,16 @@
     } else if (o.state === 'ng') {
       banner = '<div class="banner ng">✕ 支払いが確認できません <small>状態：' + esc(r.st || '不明') + '</small></div>';
     } else {
-      var v = visitToday(r);
-      banner = r.ok ? (v ? '<div class="banner ok">✓ 本日 ' + esc(v) + ' に受付済み</div>' : '<div class="banner warn">本日はまだ受付していません</div>')
+      var v = visitToday(r), lv = lastVisit(r);
+      banner = r.ok ? (v ? '<div class="banner ok">✓ 本日 ' + esc(mdw(today())) + ' ' + esc(v) + ' に受付済み</div>'
+                         : '<div class="banner warn">本日はまだ受付していません' + (lv ? ' <small>前回の受付：' + esc(mdw(lv.md) + ' ' + lv.hm) + '</small>' : '') + '</div>')
                     : '<div class="banner ng">✕ 支払いが確認できません <small>状態：' + esc(r.st || '不明') + '</small></div>';
     }
     var cc = catClass(r.cat);
     var html = banner +
       '<div class="who"><div class="kana">' + esc(r.kana) + '</div><div class="name">' + esc(r.name) + ' <span style="font-size:20px">様</span></div><div class="aff">' + esc(r.aff) + '</div></div>' +
       '<div class="chips"><span class="chip cat ' + cc + '">' + esc(catShort(r.cat)) + '</span><span class="chip kind">' + esc(kindOf(r)) + '</span><span class="chip">' + (r.fee ? yen(r.fee) : '参加費なし') + '</span></div>' +
-      '<dl class="meta"><dt>登録番号</dt><dd>' + esc(r.id) + '</dd><dt>来場の記録</dt><dd>' + esc(r.visits || 'なし') + '</dd>' +
+      '<dl class="meta"><dt>登録番号</dt><dd>' + esc(r.id) + '</dd><dt>受付した日時</dt><dd>' + esc(visitsText(r) || 'まだありません') + '</dd>' +
       (r.memo ? '<dt>受付メモ</dt><dd>' + esc(r.memo) + '</dd>' : '') + '</dl>' +
       (/学生/.test(r.cat) ? '<p class="hint" style="font-weight:700;color:#2f6f3e">学生証をご確認ください。</p>' : '') +
       '<button class="cme' + (r.cme ? ' on' : '') + '" data-cme="' + esc(r.id) + '"><span class="box2">' + (r.cme ? '✓' : '') + '</span>宇宙航空医学認定医（更新単位）' + (r.cme ? '：チェック済み' : '') + '</button>';
@@ -347,9 +381,9 @@
     }).sort(function (a, b) { return String(a.kana || a.name).localeCompare(String(b.kana || b.name), 'ja'); });
     var shown = rows.slice(0, 200);
     $('list').innerHTML = shown.map(function (r) {
-      var v = visitToday(r);
+      var v = visitToday(r), lv = v ? null : lastVisit(r);
       return '<div class="item' + (r.id === selectedId ? ' sel' : '') + '" data-pick="' + esc(r.id) + '"><div class="l"><div class="n">' + esc(r.name) + '</div><div class="s">' + esc(r.kana) + '｜' + esc(r.aff) + '｜' + esc(catShort(r.cat)) + '｜' + esc(r.id) + '</div></div>' +
-        (r.ok ? '' : '<span class="dot ng">未確認</span>') + (v ? '<span class="dot in">' + esc(d + ' ' + v) + '</span>' : '') + (r.cme ? '<span class="dot ok">認定医</span>' : '') + '</div>';
+        (r.ok ? '' : '<span class="dot ng">未確認</span>') + (v ? '<span class="dot in">本日 ' + esc(v) + ' 受付</span>' : (lv ? '<span class="dot past">' + esc(lv.md) + ' 受付</span>' : '')) + (r.cme ? '<span class="dot ok">認定医</span>' : '') + '</div>';
     }).join('') || '<div class="item"><div class="l"><div class="s">該当する方はいません</div></div></div>';
     $('list-count').textContent = rows.length + '件' + (rows.length > 200 ? '（先頭の200件を表示）' : '');
   }
@@ -452,9 +486,9 @@
     var ok = roster.filter(function (r) { return r.ok; });
     var dayCount = {}, cash = {}, cats = {};
     ok.forEach(function (r) {
-      String(r.visits || '').split(/[、,]\s*/).forEach(function (s) { var md = s.split(' ')[0]; if (md) dayCount[md] = (dayCount[md] || 0) + 1; });
+      visitList(r.visits).forEach(function (v) { dayCount[v.md] = (dayCount[v.md] || 0) + 1; });
       var c = catShort(r.cat); cats[c] = cats[c] || { reg: 0, today: 0 }; cats[c].reg++; if (visitToday(r)) cats[c].today++;
-      if (/当日/.test(r.via) && r.fee) { var md0 = String(r.visits || '').split(' ')[0] || '?'; cash[md0] = (cash[md0] || 0) + r.fee; }
+      if (/当日/.test(r.via) && r.fee) { var v0 = visitList(r.visits)[0], md0 = v0 ? v0.md : '?'; cash[md0] = (cash[md0] || 0) + r.fee; }
     });
     var cme = ok.filter(function (r) { return r.cme; }).length;
     var onsite = ok.filter(function (r) { return /当日/.test(r.via); }).length;
@@ -466,7 +500,20 @@
     var days = Object.keys(dayCount).sort(function (a, b) { return new Date('2026/' + a) - new Date('2026/' + b); });
     $('stats-table').innerHTML =
       '<table class="t"><tr><th>区分</th><th>登録</th><th>本日の来場</th></tr>' + Object.keys(cats).map(function (c) { return '<tr><td>' + esc(c) + '</td><td class="r">' + cats[c].reg + '</td><td class="r">' + cats[c].today + '</td></tr>'; }).join('') + '</table>' +
-      (days.length ? '<table class="t"><tr><th>日</th><th>来場（受付した人数）</th><th>当日受付の現金</th></tr>' + days.map(function (x) { return '<tr><td>' + esc(x) + '</td><td class="r">' + dayCount[x] + '</td><td class="r">' + yen(cash[x] || 0) + '</td></tr>'; }).join('') + '</table>' : '');
+      (days.length ? '<table class="t"><tr><th>日</th><th>来場（受付した人数）</th><th>当日受付の現金</th></tr>' + days.map(function (x) { return '<tr><td>' + esc(mdw(x)) + '</td><td class="r">' + dayCount[x] + '</td><td class="r">' + yen(cash[x] || 0) + '</td></tr>'; }).join('') + '</table>' : '') +
+      checkedInTable(ok);
+  }
+  /* 受付した方の一覧（新しい順。2日以上来られた方は日ごとに1行） */
+  function checkedInTable(ok) {
+    var rows = [];
+    ok.forEach(function (r) { visitList(r.visits).forEach(function (v) { rows.push({ r: r, v: v }); }); });
+    rows.sort(function (a, b) { return b.v.key - a.v.key || b.v.tm - a.v.tm; });
+    if (!rows.length) return '<h3 class="t-h">受付した方</h3><p class="hint">まだ受付した方はいません。</p>';
+    return '<h3 class="t-h">受付した方（延べ ' + rows.length + '名・新しい順）</h3>' +
+      '<table class="t"><tr><th>受付した日時</th><th>お名前</th><th>ご所属</th><th>区分</th><th>認定医</th></tr>' +
+      rows.map(function (x) {
+        return '<tr data-pickin="' + esc(x.r.id) + '"><td>' + esc(mdw(x.v.md) + ' ' + x.v.hm) + '</td><td>' + esc(x.r.name) + '</td><td>' + esc(x.r.aff) + '</td><td>' + esc(catShort(x.r.cat)) + '</td><td>' + (x.r.cme ? '✓' : '') + '</td></tr>';
+      }).join('') + '</table>';
   }
   function stat(k, v, s) { return '<div class="stat"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s) + '</div></div>'; }
 
@@ -480,6 +527,16 @@
     });
   });
   $('reload').addEventListener('click', function () { loadRoster(false); });
+  // 集計の「受付した方」の行を押すと、検索の画面でその方を開く
+  document.addEventListener('click', function (e) {
+    var tr = e.target.closest('[data-pickin]');
+    if (!tr || !byId[tr.getAttribute('data-pickin')]) return;
+    var tab = document.querySelector('.tabs button[data-tab="search"]');
+    if (tab) tab.click();
+    selectedId = tr.getAttribute('data-pickin');
+    renderList();
+    renderCard($('search-result'), byId[selectedId], { state: 'view' });
+  });
   $('settings').addEventListener('click', function () {
     $('opt-sound').checked = store('get', LS.sound) !== '0';
     $('opt-front').checked = store('get', LS.front) === '1';
