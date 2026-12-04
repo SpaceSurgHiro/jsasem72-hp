@@ -9,12 +9,15 @@
  * 安全のための決まり
  *   ・ゼウスの決済画面のURLは、下の定数に固定する。Apps Script の返事でも、URLのパラメータでも変えない。
  *   ・送信先（endpoint）は assets/register-config.js でのみ設定する。URLのパラメータでは変えられない。
- *   ・参加費はここでは「表示」だけ。実際の金額は Apps Script が区分から決める。 */
+ *   ・参加費はここでは「表示」だけ。実際の金額は Apps Script が区分から決める。
+ * 2026-12-04：当日クレジットカード受付（onsite-card.html、フォームに data-onsite="1"）では、当日の参加費を表示し、onsite: true を付けて送る
+ *   （Apps Script v3.3 のスクリプト プロパティ ONSITE_CARD が on のときだけ受け付けられる）。 */
 (function () {
   'use strict';
 
   var ZEUS_ORDER_URL = 'https://linkpt.cardservice.co.jp/cgi-bin/credit/order.cgi';
-  var FEES = { MEMBER: 15000, NONMEMBER: 17000, COMED: 7000, STUDENT: 0 };
+  var PRE_FEES = { MEMBER: 15000, NONMEMBER: 17000, COMED: 7000, STUDENT: 0 };
+  var ONSITE_FEES = { MEMBER: 16000, NONMEMBER: 18000, COMED: 8000, STUDENT: 0 };
   var LABELS = {
     MEMBER: '会員',
     NONMEMBER: '非会員',
@@ -30,6 +33,8 @@
 
   var form = document.getElementById('reg-form');
   if (!form) return;
+  var ONSITE = form.getAttribute('data-onsite') === '1';
+  var FEES = ONSITE ? ONSITE_FEES : PRE_FEES;
 
   function $(id) { return document.getElementById(id); }
   var submitBtn = $('reg-submit');
@@ -72,7 +77,7 @@
     }
     var fee = FEES[c];
     var strong = document.createElement('strong');
-    strong.textContent = '参加費（事前登録）：' + (fee ? yen(fee) : '無料');
+    strong.textContent = (ONSITE ? '参加費（当日）：' : '参加費（事前登録）：') + (fee ? yen(fee) : '無料');
     feeBox.appendChild(strong);
     feeBox.appendChild(document.createElement('br'));
     feeBox.appendChild(document.createTextNode(fee
@@ -168,6 +173,7 @@
       memberNo: d.memberNo, email: d.email, phone: d.phone,
       receiptName: d.receiptName, note: d.note, consent: d.consent, hp_field: d.hp_field
     };
+    if (ONSITE) payload.onsite = true;
     // Content-Type を付けない（text/plain）＝ Apps Script への送信で事前確認（CORS preflight）が起きない形
     fetch(endpoint, { method: 'POST', body: JSON.stringify(payload) })
       .then(function (r) { return r.json(); })
